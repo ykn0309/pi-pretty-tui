@@ -53,7 +53,9 @@ import {
   wrapTextWithAnsi,
   getOsc8LinkAtColumn,
 } from "@earendil-works/pi-tui";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { lock } from "proper-lockfile";
 import { join } from "node:path";
 import {
   ActivityTimeline,
@@ -86,11 +88,14 @@ type PrettyTuiConfig = {
   };
 };
 
-const loadConfig = (path: string): PrettyTuiConfig => {
+const loadConfig = (path: string, forSave = false): PrettyTuiConfig => {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    throw new Error(`Expected a JSON object in ${path}`);
+  } catch (error) {
+    // Startup can use defaults, but never replace unreadable settings on save.
+    if (forSave && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return {};
   }
 };
@@ -758,14 +763,27 @@ export default function prettyTui(pi: ExtensionAPI) {
     return { handled: true };
   };
 
-  const saveConfig = (nextConfig: Record<string, any>) => {
-    config = nextConfig;
+  const saveConfig = async (patch: PrettyTuiConfig) => {
     mkdirSync(getAgentDir(), { recursive: true });
-    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    // Serialize the entire read/merge/write across Pi windows, including first use.
+    const release = await lock(configPath, { realpath: false, retries: { retries: 10, minTimeout: 10, maxTimeout: 100 } });
+    try {
+      const next = { ...loadConfig(configPath, true), ...patch };
+      const target = lstatSync(configPath, { throwIfNoEntry: false })?.isSymbolicLink()
+        ? realpathSync(configPath) : configPath;
+      const temporary = `${target}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+        renameSync(temporary, target);
+      } finally {
+        rmSync(temporary, { force: true });
+      }
+      // Other windows' options take effect here only when this instance reloads.
+      config = { ...config, ...patch };
+    } finally {
+      await release();
+    }
   };
-
-  const saveRenderMode = (mode: PrettyTuiMode) => saveConfig({ ...config, mode });
-  const saveEnabled = (enabled: boolean) => saveConfig({ ...config, enabled });
 
   pi.registerCommand("pretty-tui", {
     description: "Configure pi-pretty-tui",
@@ -836,7 +854,7 @@ export default function prettyTui(pi: ExtensionAPI) {
           : copySetting[1] === "code-block-copy" ? "codeBlockCopy" : "selectionCopy";
         const enabled = copySetting[2] === "on";
         try {
-          saveConfig({ ...config, [key]: enabled });
+          await saveConfig({ [key]: enabled });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           ctx.ui.notify(`Could not save ${copySetting[1]} setting: ${message}`, "error");
@@ -855,7 +873,7 @@ export default function prettyTui(pi: ExtensionAPI) {
       if (requested === "enable" || requested === "disable") {
         const enabled = requested === "enable";
         try {
-          saveEnabled(enabled);
+          await saveConfig({ enabled });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           ctx.ui.notify(`Could not save pi-pretty-tui setting: ${message}`, "error");
@@ -889,7 +907,7 @@ export default function prettyTui(pi: ExtensionAPI) {
       for (const component of toolComponents.values()) component.updateDisplay?.();
       for (const component of thinkingComponents.values()) component.invalidate?.();
       try {
-        saveRenderMode(renderMode);
+        await saveConfig({ mode: renderMode });
         ctx.ui.notify(`pi-pretty-tui mode set to: ${renderMode}`, "info");
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

@@ -1,6 +1,6 @@
 {
   "name": "pi-pretty-tui",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "A beautiful, polished TUI for the Pi coding agent",
   "license": "MIT",
   "author": "Kainan Yang <ykn0309@whu.edu.cn>",
@@ -45,9 +45,10 @@
     "@earendil-works/pi-tui": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.6.0",
-    "@earendil-works/pi-tui": "1.6.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-tui": "1.10.0",
     "@types/node": "^24.0.0",
+    "@types/proper-lockfile": "^4.1.4",
     "jiti": "^2.7.0",
     "typescript": "^5.9.0"
   },
@@ -59,5 +60,8 @@
       "./extensions/index.ts"
     ],
     "image": "https://raw.githubusercontent.com/ykn0309/pi-pretty-tui/main/assets/screenshot.png"
+  },
+  "dependencies": {
+    "proper-lockfile": "4.1.2"
   }
 }

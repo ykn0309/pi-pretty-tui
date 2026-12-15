@@ -10,11 +10,11 @@ export type NestedCall = {
 export type NestedSnapshot = { version: 1; rootId: string; calls: NestedCall[]; incomplete: boolean };
 const safeText = (value: string) => stripTerminalSequences(value).replace(/[\x00-\x08\x0b-\x1f\x7f]/gu, "");
 const bounded = (text: string, limit: number) => safeText(text).slice(0, limit);
-const argsText = (args: any): string => {
+const argsText = (args: any, limit = NESTED_LIMITS.args): string => {
   try {
     return bounded(JSON.stringify(args ?? {}, (key, value) =>
       /token|secret|password|credential|authorization|api[_-]?key/iu.test(key) ? "[redacted]" : value,
-    ), NESTED_LIMITS.args);
+    ), limit);
   } catch { return "[arguments unavailable]"; }
 };
 const recordedArgs = (value: string): string => {
@@ -52,23 +52,53 @@ const compactArgs = (value: string): string => {
 /** UI-only nested execution state. Never executes tools or alters model results. */
 export class NestedTools {
   private calls = new Map<string, NestedCall>();
+  // Keep only losses that cannot be inferred from the latest per-call data.
   private incomplete = new Set<string>();
   private renderCache = new Map<string, {
     width: number; theme: any; palette: string; args: any; result: any;
     expanded: boolean; partial: boolean; label: string; rootDetails: boolean;
     projection: { lines: string[]; actions: Map<number, string> };
   }>();
-  private countCache = new Map<string, number>();
+  private byRoot = new Map<string, Map<string, NestedCall>>();
+  private byParent = new Map<string, Map<string, NestedCall>>();
+  private running = new Set<NestedCall>();
+
+  private indexCall(call: NestedCall) {
+    const rootId = this.root(call.id);
+    for (const [index, key] of [[this.byRoot, rootId], [this.byParent, call.parentId]] as const) {
+      let bucket = index.get(key);
+      if (!bucket) index.set(key, bucket = new Map());
+      bucket.set(call.id, call);
+    }
+  }
+  private store(call: NestedCall) {
+    const previous = this.calls.get(call.id);
+    if (previous) this.running.delete(previous);
+    this.calls.set(call.id, call);
+    if (call.status === "running") this.running.add(call);
+    // A late parent or a revised parent link can move a whole subtree. Recover
+    // insertion order from the original map only for these exceptional inputs.
+    if (previous ? previous.parentId !== call.parentId : this.byRoot.has(call.id)) {
+      this.byRoot.clear();
+      this.byParent.clear();
+      for (const item of this.calls.values()) this.indexCall(item);
+      this.renderCache.clear();
+    } else {
+      this.indexCall(call);
+    }
+  }
   private invalidateRender(rootId?: string) {
     if (rootId) this.renderCache.delete(rootId);
     else this.renderCache.clear();
-    this.countCache.clear();
   }
 
   // Local overrides can close one disclosure even after global expansion.
   private expanded = new Map<string, boolean>();
   clearExpansion() { this.expanded.clear(); this.invalidateRender(); }
-  clear() { this.calls.clear(); this.incomplete.clear(); this.clearExpansion(); }
+  clear() {
+    this.calls.clear(); this.byRoot.clear(); this.byParent.clear(); this.running.clear();
+    this.incomplete.clear(); this.clearExpansion();
+  }
   toggle(key: string, globallyExpanded = false) {
     this.invalidateRender(this.calls.has(key) ? this.root(key) : key.replace(/:(?:script|output)$/, ""));
     this.expanded.set(key, !(this.expanded.get(key) ?? globallyExpanded));
@@ -84,25 +114,21 @@ export class NestedTools {
     return id;
   }
   children(parentId: string): NestedCall[] {
-    return [...this.calls.values()].filter((call) => call.parentId === parentId);
+    return Array.from(this.byParent.get(parentId)?.values() ?? []);
   }
   count(rootId: string): number {
-    const cached = this.countCache.get(rootId);
-    if (cached !== undefined) return cached;
-    const count = [...this.calls.values()].filter((call) => this.root(call.id) === rootId).length;
-    this.countCache.set(rootId, count);
-    return count;
+    return this.byRoot.get(rootId)?.size ?? 0;
   }
   start(event: any) {
     if (!event.parentToolCallId || this.calls.has(event.toolCallId)) return;
     const rootId = this.root(event.parentToolCallId);
     this.invalidateRender(rootId);
     if (this.count(rootId) >= NESTED_LIMITS.calls) { this.incomplete.add(rootId); return; }
-    const args = argsText(event.args);
-    const argsTruncated = args.length >= NESTED_LIMITS.args;
-    if (argsTruncated) this.incomplete.add(rootId);
-    this.countCache.clear();
-    this.calls.set(event.toolCallId, {
+    // Inspect one extra character after redaction to distinguish an exact fit.
+    const preview = argsText(event.args, NESTED_LIMITS.args + 1);
+    const args = preview.slice(0, NESTED_LIMITS.args);
+    const argsTruncated = preview.length > args.length;
+    this.store({
       id: event.toolCallId, parentId: event.parentToolCallId, name: bounded(String(event.toolName ?? "tool"), 256),
       args, argsTruncated, status: "running", startedAt: Date.now(),
     });
@@ -110,33 +136,41 @@ export class NestedTools {
   update(event: any, finished = false) {
     const call = this.calls.get(event.toolCallId);
     if (!call) return;
-    this.invalidateRender(this.root(call.id));
-    const text = resultText(finished ? event.result : event.partialResult);
     const rootId = this.root(call.id);
-    const otherSize = [...this.calls.values()].filter((other) => other.id !== call.id && this.root(other.id) === rootId)
-      .reduce((size, other) => size + other.args.length + (other.output?.length ?? 0), 0);
+    this.invalidateRender(rootId);
+    const text = resultText(finished ? event.result : event.partialResult);
+    let otherSize = 0;
+    for (const other of this.byRoot.get(rootId)?.values() ?? []) {
+      if (other !== call) otherSize += other.args.length + (other.output?.length ?? 0);
+    }
     const limit = Math.max(0, Math.min(NESTED_LIMITS.output, NESTED_LIMITS.total - otherSize - call.args.length));
     call.output = text.slice(0, limit);
     call.truncated = text.length > limit;
-    if (call.truncated) this.incomplete.add(rootId);
     if (finished) {
+      this.running.delete(call);
       call.status = event.isError ? "error" : "ok";
       call.durationMs = Math.max(0, Date.now() - (call.startedAt ?? Date.now()));
     }
   }
   finish(rootId: string): boolean {
-    this.invalidateRender(rootId);
     let changed = false;
-    for (const call of this.calls.values()) {
-      if (this.root(call.id) === rootId && call.status === "running") {
-        call.status = "cancelled"; changed = true;
-      }
+    for (const call of this.byRoot.get(rootId)?.values() ?? []) {
+      if (!this.running.delete(call)) continue;
+      call.status = "cancelled";
+      changed = true;
     }
+    if (changed) this.invalidateRender(rootId);
     return changed;
   }
   finishAll(): string[] {
-    const roots = new Set([...this.calls.values()].map((call) => this.root(call.id)));
-    return [...roots].filter((rootId) => this.finish(rootId));
+    const changed = new Set<string>();
+    for (const call of this.running) {
+      call.status = "cancelled";
+      changed.add(this.root(call.id));
+    }
+    this.running.clear();
+    for (const rootId of changed) this.invalidateRender(rootId);
+    return [...changed];
   }
   /** Persisted host metadata is a fallback, not a substitute for actual results. */
   absorb(rootId: string, records: any, complete = true) {
@@ -152,6 +186,7 @@ export class NestedTools {
       if (existing) {
         if (record.status === "cancelled" || record.status === "unfinished") existing.status = "cancelled";
         else if (record.status === "error" || record.status === "ok") existing.status = record.status;
+        if (existing.status !== "running") this.running.delete(existing);
         if (typeof record.durationMs === "number") existing.durationMs = record.durationMs;
         continue;
       }
@@ -159,8 +194,7 @@ export class NestedTools {
       const slash = record.id.lastIndexOf("/");
       const candidate = record.id.slice(0, slash);
       const parentId = this.calls.has(candidate) ? candidate : rootId;
-      this.countCache.clear();
-      this.calls.set(record.id, {
+      this.store({
         id: record.id, parentId, name: bounded(record.name, 256),
         args: typeof record.args === "string" ? recordedArgs(record.args) : record.argumentsBytes !== undefined ? "[Arguments omitted by Pi]" : argsText(record.arguments),
         argsTruncated: record.argumentsBytes !== undefined,
@@ -175,8 +209,7 @@ export class NestedTools {
     const calls: NestedCall[] = [];
     let budget = NESTED_LIMITS.total;
     let incomplete = this.incomplete.has(rootId);
-    for (const call of this.calls.values()) {
-      if (this.root(call.id) !== rootId) continue;
+    for (const call of this.byRoot.get(rootId)?.values() ?? []) {
       const { startedAt: _startedAt, ...copy } = call;
       copy.args = copy.args.slice(0, Math.max(0, budget));
       budget -= copy.args.length;
@@ -204,7 +237,7 @@ export class NestedTools {
       budget -= args.length;
       const output = typeof call.output === "string" ? bounded(call.output, Math.min(NESTED_LIMITS.output, budget)) : undefined;
       budget -= output?.length ?? 0;
-      this.calls.set(call.id, { id: call.id, parentId: call.parentId, name: bounded(call.name, 256), args, output,
+      this.store({ id: call.id, parentId: call.parentId, name: bounded(call.name, 256), args, output,
         status: call.status === "error" ? "error" : call.status === "cancelled" || call.status === "running" ? "cancelled" : "ok",
         durationMs: typeof call.durationMs === "number" ? call.durationMs : undefined, truncated: Boolean(call.truncated), argsTruncated: Boolean(call.argsTruncated) });
     }
@@ -226,7 +259,12 @@ export class NestedTools {
       cached.partial === partial && cached.label === label && cached.rootDetails === rootDetails) return cached.projection;
     const actions = new Map<number, string>();
     const count = this.count(rootId);
-    const failed = [...this.calls.values()].filter((call) => this.root(call.id) === rootId && call.status === "error").length;
+    let failed = 0;
+    let incomplete = this.incomplete.has(rootId);
+    for (const call of this.byRoot.get(rootId)?.values() ?? []) {
+      if (call.status === "error") failed++;
+      incomplete ||= Boolean(call.argsTruncated || call.truncated);
+    }
     const color = owner.result?.isError ? "error" : owner.result && !owner.isPartial ? "success" : "dim";
     const lines = [theme.fg(color, "● ") + theme.fg("text", theme.bold(label)) +
       theme.fg("muted", `(${count} nested ${count === 1 ? "call" : "calls"}${failed ? ` · ${failed} failed` : ""})`)];
@@ -245,13 +283,7 @@ export class NestedTools {
       }
       if (safeText(text).length > NESTED_LIMITS.output) push(theme.fg("dim", prefix + "[Preview truncated]"));
     };
-    const childLists = new Map<string, NestedCall[]>();
-    for (const call of this.calls.values()) {
-      const siblings = childLists.get(call.parentId) ?? [];
-      siblings.push(call);
-      childLists.set(call.parentId, siblings);
-    }
-    const items = childLists.get(rootId) ?? [];
+    const items = this.children(rootId);
     const visit = (call: NestedCall, indent: string, last: boolean, depth: number) => {
       const prefix = indent + (last ? "└─ " : "├─ ");
       const continuation = indent + (last ? "   " : "│  ");
@@ -259,7 +291,7 @@ export class NestedTools {
       const callColor = call.status === "ok" ? "success" : call.status === "error" ? "error" : call.status === "running" ? "dim" : "muted";
       actions.set(lines.length, call.id);
       const duration = call.durationMs === undefined ? "" : ` · ${call.durationMs < 1000 ? `${Math.round(call.durationMs)}ms` : `${(call.durationMs / 1000).toFixed(1)}s`}`;
-      const descendants = childLists.get(call.id) ?? [];
+      const descendants = this.children(call.id);
       lines.push(theme.fg("dim", prefix) + theme.fg(callColor, icon + " ") + theme.fg("text", theme.bold(call.name)) + theme.fg("muted", `(${compactArgs(call.args)})${duration}`));
       const expanded = this.isExpanded(call.id, Boolean(owner.expanded));
       const first = call.output?.split("\n").find((line) => line.trim());
@@ -288,7 +320,7 @@ export class NestedTools {
       lines.push(theme.fg("dim", "  └─ ") + theme.fg("mdLink", code ? "[Script output]" : "[Output]"));
       if (this.isExpanded(key, Boolean(owner.expanded))) detail(resultText(owner.result) || (owner.isPartial || !owner.result ? "Running…" : "No text output"), "     ", key);
     }
-    if (this.incomplete.has(rootId)) lines.push(theme.fg("warning", "  [Nested call record is incomplete or truncated]"));
+    if (incomplete) lines.push(theme.fg("warning", "  [Nested call record is incomplete or truncated]"));
     const projection = { lines: lines.map((line) => truncateToWidth(line, Math.max(1, width), "…")), actions };
     this.renderCache.set(rootId, { width, theme, palette, args: owner.args, result: owner.result,
       expanded, partial, label, rootDetails, projection });

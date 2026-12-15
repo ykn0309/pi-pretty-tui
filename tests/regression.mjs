@@ -3571,6 +3571,54 @@ for (const key of [...protoPatchKeys, ...symbolPatchKeys]) {
   assert.match(nested.render({ toolCallId: "wrapper", toolName: "other-wrapper", args: {}, result: {} }, 80, theme).lines.join("\n"), /mcp.tool/);
 }
 
+// A partial result can be larger than the final result. Check both the live
+// warning and the persisted snapshot, including unrelated reasons for loss.
+{
+  const { NestedTools, NESTED_LIMITS } = await import("../extensions/nested-tools.ts");
+  const nested = new NestedTools();
+  const owner = { toolCallId: "stream", toolName: "codemode", args: {}, expanded: true };
+  const warning = (tools) => tools.render(owner, 100, theme).lines.join("\n").includes("Nested call record is incomplete");
+  const start = (id, args = {}) => nested.start({ toolCallId: id, parentToolCallId: "stream", toolName: "read", args });
+  const result = (text) => ({ content: [{ type: "text", text }] });
+  const oversized = result("x".repeat(NESTED_LIMITS.output + 1));
+  const partial = { toolCallId: "a", partialResult: oversized };
+  const final = { toolCallId: "a", result: result("ok") };
+  start("a");
+  nested.update(partial);
+  assert.equal(warning(nested), true);
+  nested.update(final, true);
+  assert.equal(warning(nested), false, "complete final output replaces a truncated partial result");
+  const saved = nested.snapshot("stream");
+  assert.equal(saved.incomplete, false);
+  assert.equal(saved.calls[0].output, "ok");
+  const restored = new NestedTools();
+  restored.restore(saved);
+  assert.equal(warning(restored), false);
+
+  for (const delta of [-1, 0, 1]) {
+    nested.clear();
+    const length = NESTED_LIMITS.args + delta;
+    start("a", { s: "x".repeat(length - JSON.stringify({ s: "" }).length) });
+    const snapshot = nested.snapshot("stream");
+    assert.equal(snapshot.calls[0].args.length, Math.min(length, NESTED_LIMITS.args));
+    assert.equal(snapshot.calls[0].argsTruncated, delta > 0);
+    assert.equal(snapshot.incomplete, delta > 0);
+    assert.equal(warning(nested), delta > 0);
+  }
+  for (const reason of ["sibling", "missing metadata"]) {
+    nested.clear();
+    start("a");
+    nested.update(partial);
+    if (reason === "sibling") {
+      start("b");
+      nested.update({ toolCallId: "b", result: oversized }, true);
+    } else nested.absorb("stream", [], false);
+    nested.update(final, true);
+    assert.equal(warning(nested), true, reason);
+    assert.equal(nested.snapshot("stream").incomplete, true, reason);
+  }
+}
+
 // Repaints reuse wrapped nested details, but every visible change invalidates
 // the owning tree. Unrelated live tools must not evict completed history.
 {
@@ -3585,6 +3633,40 @@ for (const key of [...protoPatchKeys, ...symbolPatchKeys]) {
   const render = (width = 100, rootDetails = false) => nested.render(owner, width, cacheTheme, { rootDetails });
   const first = render();
   assert.equal(render(), first, "unchanged repaint reuses rows and hit regions");
+  start("pending");
+  nested.start({ toolCallId: "deep", parentToolCallId: "pending/1", toolName: "read" });
+  nested.absorb("metadata", [{ id: "metadata/1", name: "read", status: "running" }]);
+  assert.equal(nested.count("pending"), 2);
+  assert.deepEqual(nested.finishAll(), ["pending", "metadata"]);
+  assert.deepEqual(nested.finishAll(), []);
+  assert.equal(nested.children("pending/1")[0].status, "cancelled");
+  assert.equal(render(), first, "settling other calls must preserve completed render caches");
+  const saved = nested.snapshot("pending");
+  nested.restore(saved);
+  const replayed = nested.snapshot("pending");
+  assert.deepEqual(replayed.calls.map(call => call.id), ["pending/1", "deep"]);
+  nested.restore(saved);
+  assert.deepEqual(nested.snapshot("pending"), replayed, "replaying snapshots must not duplicate children");
+  assert.equal(nested.children("pending").length, 1);
+  assert.equal(nested.children("pending/1").length, 1);
+  start("resolved");
+  nested.absorb("resolved", [{ id: "resolved/1", name: "read", status: "ok" }]);
+  start("replayed");
+  nested.restore(nested.snapshot("replayed"));
+  assert.deepEqual(nested.finishAll(), [], "metadata and restored calls leave the running set");
+  assert.equal(nested.children("resolved")[0].status, "ok");
+  assert.equal(render(), first);
+  const late = new NestedTools();
+  late.start({ toolCallId: "child", parentToolCallId: "parent", toolName: "read" });
+  late.start({ toolCallId: "parent", parentToolCallId: "outer", toolName: "wrapper" });
+  assert.equal(late.count("parent"), 0);
+  assert.equal(late.count("outer"), 2);
+  assert.deepEqual(late.snapshot("outer").calls.map(call => call.id), ["child", "parent"]);
+  assert.ok(late.finish("outer"));
+  assert.deepEqual(late.finishAll(), []);
+  late.clear();
+  assert.equal(late.count("outer"), 0);
+  assert.deepEqual(late.children("parent"), []);
   start("other"); update("other", "UNRELATED_UPDATE");
   assert.equal(render(), first, "another active root must not evict this cached history");
   nested.toggle("cached/1", true);
@@ -4220,7 +4302,7 @@ for (const key of [...protoPatchKeys, ...symbolPatchKeys]) {
     await emit("agent_start");
     let definition;
     runtime.createCodemodeExtension({ models: false })({
-      registerTool(tool) { definition = tool; }, appendEntry() {},
+      registerTool(tool) { definition = tool; }, appendEntry() {}, on() {}, getPendingNamespaces: () => [],
       getAllTools: () => [], getSettings: () => ({}),
     });
     const callable = [{ name: "fixture", label: "fixture", description: "Return a text fixture",
@@ -4316,7 +4398,7 @@ for (const key of [...protoPatchKeys, ...symbolPatchKeys]) {
     const children = [];
     const host = {
       chatContainer: { addChild(component) { children.push(component); } },
-      settingsManager: { getShowCacheMissNotices: () => enabled },
+      settingsManager: { getNotices: () => ({ reasoningDrops: enabled, cacheMisses: !enabled }) },
       sessionManager: { getBranch: () => branch },
     };
     showNotice.call(host, { ...message, timestamp: timestamp++ });
@@ -4439,7 +4521,7 @@ if (typeof InteractiveMode.prototype.addCacheMissNotice === "function") {
   // Its removed projection must not leave an invisible member/collapse tail.
   const rebuildHost = {
     ui: { requestRender() {} }, pendingTools: new Map(),
-    settingsManager: { getShowCacheMissNotices: () => false },
+    settingsManager: { getNotices: () => ({ cacheMisses: false }) },
     renderSessionItems: InteractiveMode.prototype.renderSessionItems,
     chatContainer: { children: [], addChild(child) { this.children.push(child); } },
   };
@@ -4467,7 +4549,7 @@ if (typeof InteractiveMode.prototype.maybeShowCacheMissNotice === "function") {
   const raw = [];
   const host = {
     ui: { requestRender() {} }, pendingTools: new Map(),
-    settingsManager: { getShowCacheMissNotices: () => true, getShowImages: () => false, getImageWidthCells: () => undefined },
+    settingsManager: { getNotices: () => ({ cacheMisses: true, reasoningDrops: false }), getShowImages: () => false, getImageWidthCells: () => undefined },
     sessionManager: { getEntries: () => entries, getCwd: () => process.cwd() },
     session: { modelRuntime: { getModel: () => ({ cost: { cacheRead: 0 } }) } },
     getMarkdownThemeWithSettings: () => getMarkdownTheme(),
@@ -4513,6 +4595,12 @@ if (typeof InteractiveMode.prototype.maybeShowCacheMissNotice === "function") {
     host.getRegisteredToolDefinition("bash"), host.ui, process.cwd());
   liveTool.updateResult({ content: [{ type: "text", text: "Done" }], isError: false });
   host.chatContainer.addChild(liveTool);
+  const beforeNotice = raw.length;
+  const enabledNotices = host.settingsManager.getNotices;
+  host.settingsManager.getNotices = () => ({ cacheMisses: false, reasoningDrops: true });
+  InteractiveMode.prototype.maybeShowCacheMissNotice.call(host, first.message);
+  assert.equal(raw.length, beforeNotice, "reasoning notices must not enable cache misses");
+  host.settingsManager.getNotices = enabledNotices;
   InteractiveMode.prototype.maybeShowCacheMissNotice.call(host, first.message);
   liveTool.render(120); liveTool.setExpanded(true);
   assert.match(text(raw.at(-1)), /^  ├─ ⚠ Cache miss: 79k/m,
@@ -4540,7 +4628,7 @@ if (typeof InteractiveMode.prototype.maybeShowCacheMissNotice === "function") {
   const children = [];
   const host = {
     ui: { requestRender() {} }, pendingTools: new Map(),
-    settingsManager: { getShowCacheMissNotices: () => true },
+    settingsManager: { getNotices: () => ({ cacheMisses: true, reasoningDrops: true }) },
     sessionManager: { getEntries: () => [previous], getBranch: () => [previous] },
     session: { modelRuntime: { getModel: () => ({ cost: { cacheRead: 0 } }) } },
     addCacheMissNotice: InteractiveMode.prototype.addCacheMissNotice,

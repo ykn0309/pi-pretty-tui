@@ -104,5 +104,32 @@ try{
  }}});
  assert.deepEqual(seen,['pi-pretty-tui settings','Copy settings','pi-pretty-tui settings','Copy settings']);
  assert.deepEqual(config(),navigationBefore);assert.equal(reloads,navigationReloads);
+ // Another window saves after this instance has loaded its own settings.
+ for (const [command, patch] of [
+  ['selection-copy on', {selectionCopy:true}], ['message-copy off', {messageCopy:false}],
+  ['code-block-copy off', {codeBlockCopy:false}], ['compact', {mode:'compact'}],
+  ['disable', {enabled:false}], ['enable', {enabled:true}],
+ ]) {
+  await stop();
+  writeFileSync(path, JSON.stringify({mode:'clean', removedByOtherWindow:true}));
+  boot();
+  const latest = {mode:'full', enabled:command !== 'enable', markdownEmphasis:'native', custom:{keep:42}};
+  writeFileSync(path, JSON.stringify(latest));
+  await commands.get('pretty-tui').handler(command, ctx);
+  assert.deepEqual(config(), {...latest, ...patch}, command + " overwrote another window's settings");
+ }
+ await stop();
+ rmSync(path);
+ boot();
+ const noReload = {...ctx, async reload(){}};
+ const save = commands.get('pretty-tui').handler;
+ await Promise.all(['full','message-copy off','selection-copy on'].map(command => save(command, noReload)));
+ assert.deepEqual(config(), {mode:'full', messageCopy:false, selectionCopy:true});
+ const broken = '{"mode":"clean",';
+ writeFileSync(path, broken);
+ await save('selection-copy off', ctx);
+ assert.equal(notices.at(-1).type, 'error');
+ assert.equal(readFileSync(path, 'utf8'), broken);
+ console.log('Cross-window settings preserved for mode, enable/disable and all copy options.');
  console.log('Copy options passed: default on, independent persistence, commands, menu, completions, reload failure, disabled extension and malformed config.');
 }finally{await stop();native();rmSync(dir,{recursive:true,force:true})}

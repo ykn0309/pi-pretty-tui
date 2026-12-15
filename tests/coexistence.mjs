@@ -1,6 +1,6 @@
 // Exercise the real Pi resource loader and registered tools, without a model.
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -19,6 +19,9 @@ const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManag
 try {
   const prettyDir = join(temp, "pretty");
   await cp(resolve("extensions"), prettyDir, { recursive: true });
+  // Expose the package's runtime dependency without shadowing Pi's host modules.
+  await mkdir(join(temp, "node_modules"));
+  await symlink(resolve("node_modules/proper-lockfile"), join(temp, "node_modules/proper-lockfile"), "junction");
   const pretty = join(prettyDir, "index.ts");
   const replacement = join(temp, "replacement.ts");
   await writeFile(replacement, `
