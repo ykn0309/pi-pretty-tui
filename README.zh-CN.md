@@ -36,7 +36,7 @@ pi install npm:pi-pretty-tui
 | `/pretty-tui enable` / `/pretty-tui disable` | 启用或禁用插件，并自动重载 |
 | `/pretty-tui status` | 查看当前设置 |
 
-设置会持久保存。禁用插件后恢复 Pi 原生外观。
+禁用插件后，Pi 恢复原生外观，已有设置会保留。此时菜单只显示 **Enabled — off**，可用命令只有 `/pretty-tui enable` 和 `/pretty-tui status`。重新启用后，原有设置会恢复生效，也可以继续修改。
 
 ### 重复错误
 

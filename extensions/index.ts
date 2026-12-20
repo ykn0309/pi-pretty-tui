@@ -785,6 +785,10 @@ export default function prettyTui(pi: ExtensionAPI) {
     }
   };
 
+  // A failed enable reload can leave the saved setting ahead of this session.
+  const canConfigure = () => activeForSession && config.enabled !== false;
+  const commandAvailable = (value: string) => canConfigure() || value === "enable" || value === "status";
+
   pi.registerCommand("pretty-tui", {
     description: "Configure pi-pretty-tui",
     getArgumentCompletions: (prefix: string) => {
@@ -802,7 +806,8 @@ export default function prettyTui(pi: ExtensionAPI) {
         { value: "selection-copy off", label: "selection-copy off", description: "Restore native selection copying and reload" },
         { value: "status", label: "status", description: "Show the current settings" },
       ];
-      const filtered = items.filter((item) => item.value.startsWith(prefix.trim().toLowerCase()));
+      const query = prefix.trim().toLowerCase();
+      const filtered = items.filter((item) => commandAvailable(item.value) && item.value.startsWith(query));
       return filtered.length > 0 ? filtered : null;
     },
     handler: async (args, ctx) => {
@@ -810,7 +815,7 @@ export default function prettyTui(pi: ExtensionAPI) {
       if (!requested && !ctx.hasUI) requested = "status";
 
       while (!requested) {
-        const enabled = `Enabled — ${config.enabled !== false ? "on" : "off"}`;
+        const enabled = `Enabled — ${canConfigure() ? "on" : "off"}`;
         const full = `Full — full tool details and output${renderMode === "full" ? " (current)" : ""}`;
         const compact = `Compact — concise tool summaries and nested calls${renderMode === "compact" ? " (current)" : ""}`;
         const clean = `Clean — group supported tools into Running/Done status${renderMode === "clean" ? " (current)" : ""}`;
@@ -818,7 +823,8 @@ export default function prettyTui(pi: ExtensionAPI) {
         const messageCopy = `Message copy — ${config.messageCopy !== false ? "on" : "off"} · user messages and final answers`;
         const codeBlockCopy = `Code block copy — ${config.codeBlockCopy !== false ? "on" : "off"} · code-block Copy controls`;
         const copySettings = "Copy settings — message, code block and selection copying";
-        const selected = await ctx.ui.select("pi-pretty-tui settings", [enabled, full, compact, clean, copySettings]);
+        const selected = await ctx.ui.select("pi-pretty-tui settings", canConfigure()
+          ? [enabled, full, compact, clean, copySettings] : [enabled]);
         if (!selected) return;
         if (selected === copySettings) {
           const back = "Back";
@@ -833,7 +839,7 @@ export default function prettyTui(pi: ExtensionAPI) {
           continue;
         }
         requested = selected === enabled
-          ? config.enabled !== false ? "disable" : "enable"
+          ? canConfigure() ? "disable" : "enable"
           : selected === full
             ? "full"
             : selected === compact
@@ -841,9 +847,13 @@ export default function prettyTui(pi: ExtensionAPI) {
               : "clean";
       }
 
+      if (!commandAvailable(requested)) {
+        ctx.ui.notify("pi-pretty-tui is disabled. Run /pretty-tui enable before changing settings.", "warning");
+        return;
+      }
       if (requested === "status") {
         ctx.ui.notify(
-          `pi-pretty-tui: ${config.enabled !== false ? "enabled" : "disabled"} · mode: ${renderMode} · message copy: ${config.messageCopy !== false ? "on" : "off"} · code block copy: ${config.codeBlockCopy !== false ? "on" : "off"} · selection copy: ${config.selectionCopy === true ? "on" : "off"}`,
+          `pi-pretty-tui: ${canConfigure() ? "enabled" : "disabled"} · mode: ${renderMode} · message copy: ${config.messageCopy !== false ? "on" : "off"} · code block copy: ${config.codeBlockCopy !== false ? "on" : "off"} · selection copy: ${config.selectionCopy === true ? "on" : "off"}`,
           "info",
         );
         return;

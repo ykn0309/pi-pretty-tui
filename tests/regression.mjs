@@ -4859,14 +4859,39 @@ console.log("Independent copy settings passed in all rendering and terminal mode
   assert.ok(disabledCommands.has("pretty-tui"));
   const notices = [];
   let reloads = 0;
-  await disabledCommands.get("pretty-tui").handler("enable", {
+  const disabledContext = {
     hasUI: true,
     ui: { notify(message, type) { notices.push([message, type]); } },
     async reload() { reloads += 1; },
+  };
+  const command = disabledCommands.get("pretty-tui");
+  assert.deepEqual(command.getArgumentCompletions("").map(item => item.value), ["enable", "status"]);
+  assert.equal(command.getArgumentCompletions("compact"), null);
+  const settingsPath = join(disabledAgentDir, "pretty-tui.json");
+  const originalSettings = readFileSync(settingsPath, "utf8");
+  for (const arg of ["full", "compact", "clean", "disable"]) {
+    await command.handler(arg, disabledContext);
+    assert.match(notices.at(-1)[0], /\/pretty-tui enable/);
+  }
+  await command.handler("status", disabledContext);
+  assert.ok(notices.at(-1)[0].includes("disabled · mode: clean"));
+  assert.equal(readFileSync(settingsPath, "utf8"), originalSettings);
+  assert.equal(reloads, 0);
+  await command.handler("", {
+    ...disabledContext,
+    ui: { ...disabledContext.ui, async select(_title, items) {
+      assert.deepEqual(items, ["Enabled — off"]);
+      return items[0];
+    } },
   });
-  assert.equal(JSON.parse(readFileSync(join(disabledAgentDir, "pretty-tui.json"), "utf8")).enabled, true);
+  assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")), { enabled: true, mode: "clean" });
+  assert.equal(reloads, 1);
   assert.equal(reloads, 1);
   assert.ok(notices.at(-1)[0].includes("reloading"));
+  // The mock reload leaves the old instance alive, as a failed reload would.
+  await command.handler("full", disabledContext);
+  assert.match(notices.at(-1)[0], /\/pretty-tui enable/);
+  assert.equal(JSON.parse(readFileSync(settingsPath, "utf8")).mode, "clean");
   rmSync(disabledAgentDir, { recursive: true, force: true });
   process.env.PI_CODING_AGENT_DIR = agentDir;
 }

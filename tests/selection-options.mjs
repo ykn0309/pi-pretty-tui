@@ -45,9 +45,12 @@ try{
  assert.equal(config().selectionCopy,true);assert.equal(notices.at(-1).type,'warning');native();
  await stop();boot();enabled();
  await commands.get('pretty-tui').handler('disable',ctx);native();assert.equal(config().enabled,false);
- // Configuring this option while the extension is disabled must not activate it.
- await commands.get('pretty-tui').handler('selection-copy on',ctx);native();
+ const disabledSettings=config(),disabledReloads=reloads;
+ await commands.get('pretty-tui').handler('selection-copy off',ctx);native();
+ assert.deepEqual(config(),disabledSettings);assert.equal(reloads,disabledReloads);
  await commands.get('pretty-tui').handler('enable',ctx);enabled();
+ assert.deepEqual(config(),{...disabledSettings,enabled:true});
+ assert.ok(commands.get('pretty-tui').getArgumentCompletions('compact'));
  await stop();writeFileSync(path,JSON.stringify({selectionCopy:'true'}));boot();native();
  const count=reloads;await commands.get('pretty-tui').handler('selection-copy maybe',ctx);
  assert.equal(notices.at(-1).type,'error');assert.equal(reloads,count);
@@ -82,7 +85,10 @@ try{
   assert.equal(config()[key],true);assert.equal(notices.at(-1).type,'warning');
   await stop();boot();
   await commands.get('pretty-tui').handler('disable',ctx);native();
-  await commands.get('pretty-tui').handler(`${command} off`,ctx);native();assert.equal(config()[key],false);
+  const disabled=config(),disabledCount=reloads;
+  await commands.get('pretty-tui').handler(`${command} off`,ctx);native();
+  assert.deepEqual(config(),disabled);assert.equal(reloads,disabledCount);
+  assert.match(notices.at(-1).message,/\/pretty-tui enable/);
   await commands.get('pretty-tui').handler('enable',ctx);enabled();
  }
  await stop();writeFileSync(path,JSON.stringify({messageCopy:'false',codeBlockCopy:0}));boot();

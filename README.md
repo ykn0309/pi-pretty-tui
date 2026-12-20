@@ -36,7 +36,7 @@ Click activity rows, tool titles or thought entries to expand and collapse detai
 | `/pretty-tui enable` / `/pretty-tui disable` | Enable or disable the extension and reload |
 | `/pretty-tui status` | Show current settings |
 
-Settings persist across sessions. Disabling the extension restores Pi's native appearance.
+Disabling the extension restores Pi's native appearance and keeps your settings. While disabled, the menu shows only **Enabled — off**. Only `/pretty-tui enable` and `/pretty-tui status` are available. Re-enable the extension to restore your settings and edit them.
 
 ### Repeated errors
 
