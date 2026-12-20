@@ -3773,6 +3773,22 @@ for (const key of [...protoPatchKeys, ...symbolPatchKeys]) {
   const bg = (role) => `\x1b[48;5;${role === "toolErrorBg" ? 52 : appearance === "light" ? 250 : 236}m`;
   const panelTheme = { bold: (text) => text, fg: (_role, text) => text,
     bg: (role, text) => bg(role) + text + "\x1b[49m" };
+  for (const [mode, expanded] of [["compact", false], ["compact", true], ["full", true]]) {
+    const tool = { toolCallId: "card", toolName: "read", toolDefinition: { renderShell: "self" }, args: {}, expanded };
+    const project = cardBackground => renderToolProjection(tool, 48, panelTheme, {
+      mode, nested, nestedExpanded: false, cardBackground,
+      renderNative: () => ["", "\x1b[44m\x1b[32msample\x1b[0m"],
+    });
+    const filled = project(true);
+    const clear = project(false);
+    assert.ok(filled.lines.some(line => line.includes(bg("toolPendingBg"))));
+    assert.deepEqual(clear.lines, filled.lines.map(stripAnsiBackgrounds));
+    assert.ok(clear.lines.some(line => line.includes("\x1b[32msample")));
+    assert.deepEqual(clear.native, filled.native);
+    assert.deepEqual(clear.sourceRows, filled.sourceRows);
+    assert.deepEqual(clear.toggleRows, filled.toggleRows);
+    assert.deepEqual(project(true).lines, filled.lines);
+  }
   const panel = frameNativeRows("Assistant", ["ORIGINAL_ROW\x1b[0m TEXT"], 80, panelTheme, undefined, owner);
   assert.ok(panel.lines.every((line) => removeSelectionMetadata(line).trimStart().startsWith(bg("toolPendingBg"))));
   assert.ok(panel.lines.every((line) => stripTerminalSequences(line).startsWith(" ") && stripTerminalSequences(line).endsWith(" ")), "outer gutters have terminal background, outside the panel fill");
@@ -4701,6 +4717,35 @@ assert.notEqual(ToolExecutionComponent.prototype.render, patchedToolRender);
 assert.notEqual(InteractiveMode.prototype.showExtensionNotify, patchedShowExtensionNotify);
 assert.notEqual(TuiAltScreen.prototype.handleSelectionMouseEvent, patchedSelectionHandler);
 
+// Reload with the background setting toggled. Clean never paints a panel.
+for (const mode of ["clean", "compact", "full"]) {
+  let baseline;
+  for (const cardBackground of [undefined, false, true]) {
+    writeFileSync(join(agentDir, "pretty-tui.json"), JSON.stringify({ mode, cardBackground }));
+    handlers.clear();
+    extension(pi);
+    try {
+      const context = sessionContext([]);
+      const fill = "\x1b[48;5;236m";
+      context.ui.theme = { ...theme, bg: (_, text) => fill + text + "\x1b[49m" };
+      await emit("session_start", {}, context);
+      const user = new UserMessageComponent("Hello");
+      const reply = new AssistantMessageComponent({
+        role: "assistant", timestamp: 121_000, stopReason: "stop", content: [{ type: "text", text: "Reply" }],
+      });
+      const rows = [user.render(80), reply.render(80), user.render(7)];
+      for (const lines of rows) {
+        assert.equal(lines.some(line => line.includes(fill)), mode !== "clean" && cardBackground !== false, mode);
+      }
+      const visible = rows.map(lines => lines.map(stripTerminalSequences));
+      baseline ??= visible;
+      assert.deepEqual(visible, baseline);
+    } finally {
+      await emit("session_shutdown");
+    }
+  }
+}
+
 // Copy settings remain independent in every rendering and terminal mode.
 for (const mode of ["clean", "compact", "full"]) {
   for (const tuiMode of ["fullscreen", "regular"]) {
@@ -4869,7 +4914,7 @@ console.log("Independent copy settings passed in all rendering and terminal mode
   assert.equal(command.getArgumentCompletions("compact"), null);
   const settingsPath = join(disabledAgentDir, "pretty-tui.json");
   const originalSettings = readFileSync(settingsPath, "utf8");
-  for (const arg of ["full", "compact", "clean", "disable"]) {
+  for (const arg of ["full", "compact", "clean", "disable", "background off"]) {
     await command.handler(arg, disabledContext);
     assert.match(notices.at(-1)[0], /\/pretty-tui enable/);
   }

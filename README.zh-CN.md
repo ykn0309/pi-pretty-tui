@@ -34,7 +34,10 @@ pi install npm:pi-pretty-tui
 | `/pretty-tui compact` | 切换到 compact |
 | `/pretty-tui full` | 切换到 full |
 | `/pretty-tui enable` / `/pretty-tui disable` | 启用或禁用插件，并自动重载 |
+| `/pretty-tui background on` / `/pretty-tui background off` | 开启或关闭 compact 和 full 的卡片底色，并自动重载 |
 | `/pretty-tui status` | 查看当前设置 |
+
+**Card background** 默认开启。关闭后，compact 和 full 的卡片使用终端背景，保留边框和文字颜色。clean 下也可以调整这个选项，切换到 compact 或 full 后才能看到效果。
 
 禁用插件后，Pi 恢复原生外观，已有设置会保留。此时菜单只显示 **Enabled — off**，可用命令只有 `/pretty-tui enable` 和 `/pretty-tui status`。重新启用后，原有设置会恢复生效，也可以继续修改。
 

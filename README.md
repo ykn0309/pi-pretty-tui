@@ -34,7 +34,10 @@ Click activity rows, tool titles or thought entries to expand and collapse detai
 | `/pretty-tui compact` | Switch to compact mode |
 | `/pretty-tui full` | Switch to full mode |
 | `/pretty-tui enable` / `/pretty-tui disable` | Enable or disable the extension and reload |
+| `/pretty-tui background on` / `/pretty-tui background off` | Toggle card backgrounds in compact and full and reload |
 | `/pretty-tui status` | Show current settings |
+
+**Card background** is on by default. Turn it off to use the terminal background inside compact and full cards while keeping borders and text colors. You can change this setting in clean mode. It takes effect visually when you switch to compact or full.
 
 Disabling the extension restores Pi's native appearance and keeps your settings. While disabled, the menu shows only **Enabled — off**. Only `/pretty-tui enable` and `/pretty-tui status` are available. Re-enable the extension to restore your settings and edit them.
 

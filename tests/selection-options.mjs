@@ -94,6 +94,20 @@ try{
  await stop();writeFileSync(path,JSON.stringify({messageCopy:'false',codeBlockCopy:0}));boot();
  await commands.get('pretty-tui').handler('status',ctx);
  assert.match(notices.at(-1).message,/message copy: on · code block copy: on · selection copy: off/);
+ // Background is configurable in clean, but only paints compact and full cards.
+ assert.match(notices.at(-1).message,/card background: on/);
+ assert.deepEqual(commands.get('pretty-tui').getArgumentCompletions('back').map(x=>x.value),['background on','background off']);
+ const initial=config(),initialReloads=reloads;
+ await commands.get('pretty-tui').handler('',{...ctx,ui:{...ctx.ui,async select(title,items){
+  const item=items.find(item=>item.startsWith('Card background'));
+  assert.match(item,/on · compact and full modes/);
+  return item;
+ }}});
+ assert.deepEqual(config(),{...initial,cardBackground:false});assert.equal(reloads,initialReloads+1);
+ await commands.get('pretty-tui').handler('status',ctx);
+ assert.match(notices.at(-1).message,/mode: clean · card background: off/);
+ await commands.get('pretty-tui').handler('background on',ctx);
+ assert.deepEqual(config(),{...initial,cardBackground:true});assert.equal(reloads,initialReloads+2);
  // Navigation alone never saves settings or reloads the host.
  const navigationBefore=config(),navigationReloads=reloads;
  const choices=['Copy settings','Back','Copy settings',undefined];
@@ -102,7 +116,7 @@ try{
   seen.push(title);
   if(title==='pi-pretty-tui settings'){
    assert.ok(!items.some(item=>/^(Message copy|Code block copy|Selection copy)/.test(item)));
-   assert.equal(items.length,5);
+   assert.equal(items.length,6);
   }else{
    assert.equal(title,'Copy settings');assert.equal(items.length,4);assert.ok(items.includes('Back'));
   }
@@ -113,7 +127,7 @@ try{
  // Another window saves after this instance has loaded its own settings.
  for (const [command, patch] of [
   ['selection-copy on', {selectionCopy:true}], ['message-copy off', {messageCopy:false}],
-  ['code-block-copy off', {codeBlockCopy:false}], ['compact', {mode:'compact'}],
+  ['background off', {cardBackground:false}], ['code-block-copy off', {codeBlockCopy:false}], ['compact', {mode:'compact'}],
   ['disable', {enabled:false}], ['enable', {enabled:true}],
  ]) {
   await stop();

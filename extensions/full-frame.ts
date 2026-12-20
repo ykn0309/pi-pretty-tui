@@ -16,10 +16,11 @@ export const nativeFrameWidth = (width: number) => {
 };
 
 /** Fill one panel row, preserving foreground styles and reopening after resets. */
-export const cardBackground = (line: string, width: number, theme: any, role = "toolPendingBg", borderRole?: string): string => {
+export const cardBackground = (line: string, width: number, theme: any, role: string | false = "toolPendingBg", borderRole?: string): string => {
   if (isNativeImageRow(line)) return line;
   const content = stripAnsiBackgrounds(line);
   const padded = content + " ".repeat(Math.max(0, width - visibleWidth(content)));
+  if (role === false) return padded;
   const surface = cardSurface(theme, borderRole, role);
   const prefix = surface.prefix;
   const reopened = padded.replace(/\x1b\[([0-9:;]*)m/g, (sequence, raw: string) => {
@@ -41,11 +42,11 @@ export const cardBackground = (line: string, width: number, theme: any, role = "
 function renderPanel(
   title: string, source: string[], width: number, theme: any,
   sections = new Map<number, { label: string; color: string }>(), cacheOwner?: object,
-  titleColor = "text", footer = "", borderColor = "borderMuted", background = "toolPendingBg",
+  titleColor = "text", footer = "", borderColor = "borderMuted", background: string | false = "toolPendingBg",
 ): NativeFrame {
   const palette = ["borderMuted", "text", "accent", "success", "error", titleColor, borderColor]
     .map((role) => theme.fg(role, "x")).join("|") + (theme.bold?.("x") ?? "x") +
-    cardSurface(theme, borderColor, background).signature + selectionMetadataActive();
+    (background === false ? "transparent" : cardSurface(theme, borderColor, background).signature) + selectionMetadataActive();
   const sectionKey = titleColor + borderColor + footer + background + JSON.stringify([...sections]);
   const cached = cacheOwner ? frameCache.get(cacheOwner) : undefined;
   if (cached && cached.title === title && cached.width === width && cached.palette === palette && cached.sections === sectionKey &&
@@ -100,7 +101,7 @@ const gutterFrames = new WeakMap<NativeFrame, NativeFrame>();
 export function frameNativeRows(
   title: string, source: string[], width: number, theme: any,
   sections = new Map<number, { label: string; color: string }>(), cacheOwner?: object,
-  titleColor = "text", footer = "", borderColor = "borderMuted", background = "toolPendingBg",
+  titleColor = "text", footer = "", borderColor = "borderMuted", background: string | false = "toolPendingBg",
 ): NativeFrame {
   const margin = cardMargin(width);
   const frame = renderPanel(title, source, width - margin * 2, theme, sections, cacheOwner,
@@ -127,7 +128,7 @@ const trimmedIndices = (source: string[], start: number, end: number): number[] 
 /** Keep native call/output content in one panel, divided at its actual boundary. */
 export function frameNativeToolRows(
   title: string, source: string[], width: number, theme: any,
-  resultStart: number | undefined, resultColor: string, owner: object, footer = "",
+  resultStart: number | undefined, resultColor: string, owner: object, footer = "", fill = true,
 ): NativeFrame {
   const hasOutput = resultStart !== undefined && resultStart > 0 && resultStart < source.length;
   const indices = width < 8 ? source.map((_, i) => i) : hasOutput
@@ -140,6 +141,6 @@ export function frameNativeToolRows(
   }
   const color = resultColor === "error" || resultColor === "success" ? resultColor : "accent";
   const frame = frameNativeRows(title, indices.map((i) => source[i]), width, theme, sections, owner,
-    color, footer, color, resultColor === "error" ? "toolErrorBg" : "toolPendingBg");
+    color, footer, color, fill && (resultColor === "error" ? "toolErrorBg" : "toolPendingBg"));
   return { ...frame, sourceRows: new Map([...frame.sourceRows].map(([y, i]) => [y, indices[i]])) };
 }

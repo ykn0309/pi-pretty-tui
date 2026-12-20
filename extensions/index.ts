@@ -76,6 +76,7 @@ const RESPONSE_FOOTER_ENTRY_TYPE = "pretty-tui-response-footer";
 type PrettyTuiConfig = {
   enabled?: boolean;
   mode?: PrettyTuiMode;
+  cardBackground?: boolean;
   messageCopy?: boolean;
   codeBlockCopy?: boolean;
   /** Exclude plugin decoration from fullscreen selections. Opt-in. */
@@ -124,6 +125,7 @@ export default function prettyTui(pi: ExtensionAPI) {
   const configPath = join(getAgentDir(), "pretty-tui.json");
   let config = loadConfig(configPath);
   const activeForSession = config.enabled !== false;
+  const fillCards = config.cardBackground !== false;
   const messageCopyEnabled = config.messageCopy !== false;
   const codeBlockCopyEnabled = config.codeBlockCopy !== false;
   const configuredMode = config.mode ?? config.bash?.mode;
@@ -798,6 +800,8 @@ export default function prettyTui(pi: ExtensionAPI) {
         { value: "full", label: "full", description: "Full tool details and output" },
         { value: "compact", label: "compact", description: "Concise summaries for all built-in tools" },
         { value: "clean", label: "clean", description: "Group supported tools into Running/Done status" },
+        { value: "background on", label: "background on", description: "Fill compact and full cards and reload" },
+        { value: "background off", label: "background off", description: "Use the terminal background for compact and full cards and reload" },
         { value: "message-copy on", label: "message-copy on", description: "Enable user-message and final-answer copying and reload" },
         { value: "message-copy off", label: "message-copy off", description: "Disable user-message and final-answer copying and reload" },
         { value: "code-block-copy on", label: "code-block-copy on", description: "Show code-block Copy controls and reload" },
@@ -822,10 +826,15 @@ export default function prettyTui(pi: ExtensionAPI) {
         const selectionCopy = `Selection copy — ${config.selectionCopy === true ? "on" : "off"} · copy text without UI borders (fullscreen, experimental)`;
         const messageCopy = `Message copy — ${config.messageCopy !== false ? "on" : "off"} · user messages and final answers`;
         const codeBlockCopy = `Code block copy — ${config.codeBlockCopy !== false ? "on" : "off"} · code-block Copy controls`;
+        const background = `Card background — ${config.cardBackground !== false ? "on" : "off"} · compact and full modes`;
         const copySettings = "Copy settings — message, code block and selection copying";
         const selected = await ctx.ui.select("pi-pretty-tui settings", canConfigure()
-          ? [enabled, full, compact, clean, copySettings] : [enabled]);
+          ? [enabled, full, compact, clean, background, copySettings] : [enabled]);
         if (!selected) return;
+        if (selected === background) {
+          requested = config.cardBackground !== false ? "background off" : "background on";
+          continue;
+        }
         if (selected === copySettings) {
           const back = "Back";
           const copy = await ctx.ui.select("Copy settings", [messageCopy, codeBlockCopy, selectionCopy, back]);
@@ -853,24 +862,26 @@ export default function prettyTui(pi: ExtensionAPI) {
       }
       if (requested === "status") {
         ctx.ui.notify(
-          `pi-pretty-tui: ${canConfigure() ? "enabled" : "disabled"} · mode: ${renderMode} · message copy: ${config.messageCopy !== false ? "on" : "off"} · code block copy: ${config.codeBlockCopy !== false ? "on" : "off"} · selection copy: ${config.selectionCopy === true ? "on" : "off"}`,
+          `pi-pretty-tui: ${canConfigure() ? "enabled" : "disabled"} · mode: ${renderMode} · card background: ${config.cardBackground !== false ? "on" : "off"} · message copy: ${config.messageCopy !== false ? "on" : "off"} · code block copy: ${config.codeBlockCopy !== false ? "on" : "off"} · selection copy: ${config.selectionCopy === true ? "on" : "off"}`,
           "info",
         );
         return;
       }
-      const copySetting = /^(message-copy|code-block-copy|selection-copy) (on|off)$/.exec(requested);
-      if (copySetting) {
-        const key = copySetting[1] === "message-copy" ? "messageCopy"
-          : copySetting[1] === "code-block-copy" ? "codeBlockCopy" : "selectionCopy";
-        const enabled = copySetting[2] === "on";
+      const toggle = /^(background|message-copy|code-block-copy|selection-copy) (on|off)$/.exec(requested);
+      if (toggle) {
+        const key = toggle[1] === "background" ? "cardBackground"
+          : toggle[1] === "message-copy" ? "messageCopy"
+          : toggle[1] === "code-block-copy" ? "codeBlockCopy" : "selectionCopy";
+        const enabled = toggle[2] === "on";
         try {
           await saveConfig({ [key]: enabled });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          ctx.ui.notify(`Could not save ${copySetting[1]} setting: ${message}`, "error");
+          ctx.ui.notify(`Could not save ${toggle[1]} setting: ${message}`, "error");
           return;
         }
-        const label = key === "messageCopy" ? "Message copying"
+        const label = key === "cardBackground" ? "Card background"
+          : key === "messageCopy" ? "Message copying"
           : key === "codeBlockCopy" ? "Code-block copying" : "Border-free selection copying";
         ctx.ui.notify(`${label} ${enabled ? "enabled" : "disabled"}; reloading…`, "info");
         try { await ctx.reload(); }
@@ -903,7 +914,7 @@ export default function prettyTui(pi: ExtensionAPI) {
         }
       }
       if (requested !== "full" && requested !== "compact" && requested !== "clean") {
-        ctx.ui.notify("Usage: /pretty-tui [enable|disable|full|compact|clean|status|message-copy on|message-copy off|code-block-copy on|code-block-copy off|selection-copy on|selection-copy off]", "error");
+        ctx.ui.notify("Usage: /pretty-tui [enable|disable|full|compact|clean|status|background on|background off|message-copy on|message-copy off|code-block-copy on|code-block-copy off|selection-copy on|selection-copy off]", "error");
         return;
       }
 
@@ -1136,11 +1147,11 @@ export default function prettyTui(pi: ExtensionAPI) {
           const right = " ".repeat(measured.rightPad);
           if (!measured.framed) {
             return measured.body.map((line: string) => renderMode !== "clean"
-              ? cardBackground(line, width, defaultActivityTheme(), "toolPendingBg", "mdHeading") : left + line + right);
+              ? cardBackground(line, width, defaultActivityTheme(), fillCards && "toolPendingBg", "mdHeading") : left + line + right);
           }
           if (renderMode !== "clean") {
             return frameNativeRows("User", measured.body, width, defaultActivityTheme(), undefined,
-              frame, "mdHeading", "", "mdHeading").lines;
+              frame, "mdHeading", "", "mdHeading", fillCards && "toolPendingBg").lines;
           }
 
           const top = border("╭" + "─".repeat(Math.max(0, measured.frameWidth - 2)) + "╮");
@@ -1373,7 +1384,7 @@ export default function prettyTui(pi: ExtensionAPI) {
       const source = content.slice(2).flatMap((child: any) => child.render(innerWidth));
       const theme = defaultActivityTheme();
       const frame = frameNativeRows(`compaction ${this.expanded ? "▾" : "▸"}`, source, width, theme,
-        undefined, this, "customMessageLabel", "", "customMessageLabel", "customMessageBg");
+        undefined, this, "customMessageLabel", "", "customMessageLabel", fillCards && "customMessageBg");
       views.set(this, { width: innerWidth, sourceOffset, frame });
       mouseClickHitTests.set(this, (event) => event.y === 0 || frame.sourceRows.has(event.y));
       return frame.lines.map((line) => isNativeImageRow(line) ? line : truncateToWidth(line, Math.max(1, width), ""));
@@ -1516,7 +1527,7 @@ export default function prettyTui(pi: ExtensionAPI) {
           const role = isThought ? "mdLink" : "text";
           const baseLabel = isThought ? this.isStreaming ? "thinking" : "thought" : "Assistant";
           const label = isThought && renderMode === "compact" ? `${baseLabel} ${hidden ? "▸" : "▾"}` : baseLabel;
-          const frame = frameNativeRows(label, source, width, defaultActivityTheme(), undefined, child, role, "", role);
+          const frame = frameNativeRows(label, source, width, defaultActivityTheme(), undefined, child, role, "", role, fillCards && "toolPendingBg");
           for (const [y, nativeY] of frame.sourceRows) {
             rows.set(output.length + y, { sourceY: sourceY + nativeY, inset: frame.inset });
             if (isThought) thoughtRows.add(output.length + y);
@@ -3256,6 +3267,7 @@ export default function prettyTui(pi: ExtensionAPI) {
     const projectTool = (owner: any, width: number, theme: any, mode: "compact" | "full") =>
       renderToolProjection(owner, width, theme, {
         mode, nested: nestedTools, nestedExpanded: Boolean(owner.expanded), panels: renderMode !== "clean",
+        cardBackground: fillCards,
         renderNative: (nativeWidth) => originalToolRender.call(owner, nativeWidth),
       });
     const handleProjectionMouse = (owner: any, projection: ToolProjection, event: any) => {

@@ -115,6 +115,7 @@ function renderToolContent(
     nested: NestedTools;
     nestedExpanded: boolean;
     panels?: boolean;
+    cardBackground?: boolean;
     cardTitle?: string;
     renderNative: (width: number) => string[];
   },
@@ -174,7 +175,7 @@ function renderToolContent(
         line.includes("\x1b_G") || line.includes("\x1b]1337;File=")));
     const frame = frameNativeToolRows(
       options.cardTitle ?? toolLabel(owner.toolName, owner.toolDefinition?.label), displayed, width, theme,
-      resultStart, owner.result?.isError ? "error" : owner.isPartial ? "muted" : "success", owner, timer?.label,
+      resultStart, owner.result?.isError ? "error" : owner.isPartial ? "muted" : "success", owner, timer?.label, options.cardBackground,
     );
     const sourceRows = new Map([...frame.sourceRows].map(([y, original]) => [y, sourceIndexes[original]]));
     if (timer) sourceRows.set(frame.lines.length - 1, timer.start);
@@ -275,7 +276,7 @@ export function renderToolProjection(
   const collapsible = !options.nested.count(owner.toolCallId);
   const title = toolLabel(owner.toolName, owner.toolDefinition?.label) + (collapsible ? ` ${owner.expanded ? "▾" : "▸"}` : "");
   const frame = frameNativeRows(title, body, width, theme,
-    sections, owner, color, footer, color, color === "error" ? "toolErrorBg" : "toolPendingBg");
+    sections, owner, color, footer, color, options.cardBackground !== false && (color === "error" ? "toolErrorBg" : "toolPendingBg"));
   const actions = new Map<number, string>();
   const toggleRows = new Set<number>();
   const sourceRows = new Map<number, number>();
